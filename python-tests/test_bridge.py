@@ -370,7 +370,7 @@ def plex(monkeypatch: pytest.MonkeyPatch, tmp_path) -> list[str]:
 
     monkeypatch.setattr(requests, "get", fake_get)
     servers = json.loads(bridge.plex_configure(json.dumps([PLEX_LINK, "http://not-plex"]), str(tmp_path)))
-    assert servers[0] == {"base_url": PLEX, "name": "TestPlex"}
+    assert servers[0] == {"base_url": PLEX, "name": "TestPlex", "reachable": True}
     assert "error" in servers[1]  # keeps its slot so indexes line up
     return seen
 
@@ -451,7 +451,35 @@ def test_plex_name_falls_back_to_host(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(requests, "get", down)
     servers = json.loads(bridge.plex_configure(json.dumps([PLEX_LINK]), str(tmp_path)))
-    assert servers == [{"base_url": PLEX, "name": "plex.example.test:32400"}]
+    assert servers == [{"base_url": PLEX, "name": "plex.example.test:32400", "reachable": False}]
+
+
+def test_plex_name_survives_the_server_being_down_at_launch(plex, monkeypatch, tmp_path) -> None:
+    up = requests.get
+
+    def down(*args: object, **kwargs: object) -> None:
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "get", down)
+    servers = json.loads(bridge.plex_configure(json.dumps([PLEX_LINK]), str(tmp_path)))
+    assert servers == [{"base_url": PLEX, "name": "TestPlex", "reachable": False}]
+    assert json.loads(bridge.plex_probe(0))["reachable"] is False
+    assert PLEX_TOKEN not in (tmp_path / "plex_names.json").read_text()
+
+    monkeypatch.setattr(requests, "get", up)
+    assert json.loads(bridge.plex_probe(0)) == {"base_url": PLEX, "name": "TestPlex", "reachable": True}
+    assert "error" in json.loads(bridge.plex_probe(5))
+
+
+@pytest.mark.parametrize("junk", ["not json", "[]", "null", '{"http://plex.example.test:32400": 7}'])
+def test_plex_damaged_name_file_is_ignored(plex, monkeypatch, tmp_path, junk) -> None:
+    def down(*args: object, **kwargs: object) -> None:
+        raise requests.ConnectionError("refused")
+
+    (tmp_path / "plex_names.json").write_text(junk)
+    monkeypatch.setattr(requests, "get", down)
+    servers = json.loads(bridge.plex_configure(json.dumps([PLEX_LINK]), str(tmp_path)))
+    assert servers[0]["name"] == "plex.example.test:32400"
 
 
 

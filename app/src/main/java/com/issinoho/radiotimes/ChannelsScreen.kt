@@ -315,7 +315,7 @@ private fun Lineup(
             }
             plexServers.filter { it.error == null }.forEachIndexed { i, server ->
                 item(key = "plex${server.index}") {
-                    RailButton("▶  ${server.name}", topGap = if (i == 0) 14.dp else 2.dp) { onPlex(server) }
+                    RailButton("▶  ${server.label}", topGap = if (i == 0) 14.dp else 2.dp) { onPlex(server) }
                 }
             }
             item(key = "settings") { RailButton("⚙  Settings", topGap = 14.dp, onClick = onSettings) }
@@ -388,7 +388,7 @@ private fun PlexOnly(plexServers: List<PlexServer>, onPlex: (PlexServer) -> Unit
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
         Column(Modifier.width(240.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             usable.forEachIndexed { i, server ->
-                RailButton("▶  ${server.name}", topGap = 2.dp, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) {
+                RailButton("▶  ${server.label}", topGap = 2.dp, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) {
                     onPlex(server)
                 }
             }
@@ -400,7 +400,7 @@ private fun PlexOnly(plexServers: List<PlexServer>, onPlex: (PlexServer) -> Unit
         }
         Column(Modifier.weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val (title, body) = when {
-                usable.isNotEmpty() -> "Plex" to "No live TV: radiotimes is set up without tvtimes. To add your tvtimes " +
+                usable.any { it.reachable } -> "Plex" to "No live TV: radiotimes is set up without tvtimes. To add your tvtimes " +
                     "channels and guide, pair it in Settings."
                 plexServers.isNotEmpty() -> "Can't reach Plex" to
                     "None of your Plex servers answered. Check the server is on, or link Plex again in Settings."

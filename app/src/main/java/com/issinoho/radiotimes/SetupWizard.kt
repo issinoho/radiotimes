@@ -254,7 +254,7 @@ private fun PlexStep(phoneUrl: String?, servers: List<PlexServer>, onPlexLinked:
                 color = Palette.dim, fontSize = 17.sp, lineHeight = 26.sp,
             )
             if (usable.isNotEmpty()) {
-                Text("Found ✓  ${usable.joinToString(", ") { it.name }}", color = Palette.accent, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text("Found ✓  ${usable.joinToString(", ") { it.label }}", color = Palette.accent, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlexLink(focusFirst = usable.isEmpty() && !fallback, showTitle = false, onLinked = onPlexLinked)
@@ -312,7 +312,7 @@ private fun Ready(lineup: Tv.Lineup, servers: List<PlexServer>, onDone: () -> Un
             color = Palette.text, fontSize = 18.sp,
         )
         Text(
-            if (usable.isEmpty()) "–  Plex: not added (you can link it later in Settings)" else "✓  Plex: ${usable.joinToString(", ") { it.name }}",
+            if (usable.isEmpty()) "–  Plex: not added (you can link it later in Settings)" else "✓  Plex: ${usable.joinToString(", ") { it.label }}",
             color = Palette.text, fontSize = 18.sp,
         )
         Spacer(Modifier.height(6.dp))

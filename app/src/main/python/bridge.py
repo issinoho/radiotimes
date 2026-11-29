@@ -450,6 +450,7 @@ def report_watch(history_path: str, device: str) -> str:
 
 _plex: list[tv_plex.PlexCreds] = []
 _plex_client_id: str | None = None
+_plex_names_path: Path | None = None
 
 
 def _plex_server(index: int) -> tv_plex.PlexCreds:
@@ -505,13 +506,14 @@ def _node_from(data: dict[str, Any]) -> tv_plex.PlexNode:
 def plex_configure(links_json: str, files_dir: str) -> str:
     """Set the Plex servers from a JSON list of links (JSON rather than a
     Java list proxy from Chaquopy). Returns one entry per link, in order:
-    `{"base_url", "name"}` for a usable one, `{"error"}` for a malformed
+    `{"base_url", "name", "reachable"}` for a usable one, `{"error"}` for a malformed
     one (which keeps its slot so indexes stay aligned). `files_dir` holds
     the persistent Plex client id, so this device stays one device in
     Plex's dashboard across launches."""
-    global _plex, _plex_client_id
+    global _plex, _plex_client_id, _plex_names_path
     links = json.loads(links_json)
     _plex_client_id = tv_plex.load_plex_client_id(Path(files_dir) / "plex_client_id.json")
+    _plex_names_path = Path(files_dir) / "plex_names.json"
     servers: list[tv_plex.PlexCreds] = []
     out: list[dict[str, Any]] = []
     for link in links:
@@ -521,26 +523,63 @@ def plex_configure(links_json: str, files_dir: str) -> str:
             out.append({"error": "Not a Plex link. Expected plex://host:port?X-Plex-Token=..."})
             continue
         servers.append(creds)
-        out.append({"base_url": creds.base_url, "name": _plex_name(creds)})
+        out.append(_plex_status(creds))
     _plex = servers
     return _ok(out)
 
 
-def _plex_name(creds: tv_plex.PlexCreds) -> str:
-    """The server's own friendly name, or its host if it can't be reached
-    right now (tvdinner has no call for this; it's one GET of `/`)."""
-    try:
+@_guarded
+def plex_probe(server: int) -> str:
+    """Ask one server again whether it's there: `{"base_url", "name",
+    "reachable"}`, as in plex_configure. For a server that was down when
+    the app started."""
+    return _ok(_plex_status(_plex_server(server)))
 
+
+def _plex_status(creds: tv_plex.PlexCreds) -> dict[str, Any]:
+    """The server's own friendly name and whether it answered. When it
+    doesn't, the name is the one it last gave, or its host if it never has
+    (tvdinner has no call for this; it's one GET of `/`)."""
+    names = _plex_load_names()
+    name = None
+    reachable = False
+    try:
         r = requests.get(
             f"{creds.base_url}/", headers={"Accept": "application/json", "X-Plex-Token": creds.token}, timeout=5
         )
         r.raise_for_status()
         name = (r.json().get("MediaContainer") or {}).get("friendlyName")
-        if name:
-            return str(name)
-    except Exception:  # noqa: BLE001 -- a name is cosmetic
+        reachable = True
+    except Exception:  # noqa: BLE001 -- down is an answer too
         pass
-    return creds.base_url.split("://", 1)[-1]
+    if name:
+        name = str(name)
+        if names.get(creds.base_url) != name:
+            _plex_save_names({**names, creds.base_url: name})
+    else:
+        name = names.get(creds.base_url) or creds.base_url.split("://", 1)[-1]
+    return {"base_url": creds.base_url, "name": name, "reachable": reachable}
+
+
+def _plex_load_names() -> dict[str, str]:
+    """Last known names by base URL (which carries no token)."""
+    try:
+        names = json.loads(_plex_names_path.read_text(encoding="utf-8")) if _plex_names_path else {}
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in names.items() if isinstance(v, str)} if isinstance(names, dict) else {}
+
+
+def _plex_save_names(names: dict[str, str]) -> None:
+    if _plex_names_path is None:
+        return
+    try:
+        # Whole or not at all: a Stick can lose power mid-write.
+        tmp = _plex_names_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(names), encoding="utf-8")
+        tmp.replace(_plex_names_path)
+    except OSError:
+        pass  # a name is cosmetic
 
 
 @_guarded

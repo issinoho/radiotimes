@@ -31,7 +31,11 @@ data class PlexNode(
     val isEpisode get() = kind == "episode"
 }
 
-data class PlexServer(val index: Int, val name: String, val error: String?)
+/** [error] is a link that can't be used at all; a good link to a server that's down is just not [reachable]. */
+data class PlexServer(val index: Int, val name: String, val error: String?, val reachable: Boolean = true) {
+    val usable get() = error == null
+    val label get() = if (reachable) name else "$name (offline)"
+}
 
 private fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
@@ -96,9 +100,28 @@ object Plex {
             val arr = JSONArray(json)
             _servers.value = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                PlexServer(i, o.optString("name").ifEmpty { "Plex ${i + 1}" }, o.str("error"))
+                PlexServer(i, o.optString("name").ifEmpty { "Plex ${i + 1}" }, o.str("error"), o.optBoolean("reachable", true))
             }
-            Log.i(TAG, "plex | ${_servers.value.joinToString { s -> s.error?.let { "#${s.index} invalid" } ?: s.name }}")
+            Log.i(TAG, "plex | ${_servers.value.joinToString { s -> s.error?.let { "#${s.index} invalid" } ?: s.label }}")
+        }
+    }
+
+    /**
+     * Ask the servers that didn't answer again. Only those: each probe can
+     * hold the Plex engine thread for its whole timeout.
+     */
+    suspend fun retryUnreachable() {
+        val links = configuredWith
+        for (server in _servers.value.filter { it.usable && !it.reachable }) {
+            val json = Engine.callPlex("plex_probe", server.index)
+            if (configuredWith !== links) return // relinked meanwhile: the index may be another server now
+            if (bridgeError(json) != null) continue
+            val o = org.json.JSONObject(json)
+            if (!o.optBoolean("reachable")) continue
+            _servers.value = _servers.value.map {
+                if (it.index == server.index) it.copy(name = o.optString("name").ifEmpty { it.name }, reachable = true) else it
+            }
+            Log.i(TAG, "plex | #${server.index} is back")
         }
     }
 }

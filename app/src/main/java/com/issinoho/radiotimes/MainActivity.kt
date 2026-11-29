@@ -15,6 +15,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Setup (once) and the channel list. ☰ opens the guide (over the focused
@@ -50,6 +55,17 @@ class MainActivity : ComponentActivity() {
                 if (!Prefs.withoutTvtimes(this)) screen.value = Screen.Wizard
             } else if (Tv.lineup.value == Tv.Lineup.Idle) {
                 Tv.connect(saved, cacheDir.absolutePath)
+            }
+        }
+
+        // A Plex server that was down at launch is noticed coming back, while
+        // this screen is showing.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    Plex.retryUnreachable()
+                    delay(60_000)
+                }
             }
         }
 

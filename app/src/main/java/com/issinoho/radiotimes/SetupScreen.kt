@@ -98,8 +98,8 @@ fun SetupScreen(
         }
 
         if (!pairing) Section("Plex") {
-            val usable = plexServers.filter { it.error == null }
-            val broken = plexServers.filter { it.error != null }
+            val usable = plexServers.filter { it.usable && it.reachable }
+            val broken = plexServers.filter { !it.usable || !it.reachable }
             val (status, ok) = when {
                 !hasPlex -> "Not connected" to false
                 usable.isNotEmpty() -> ("Connected  ·  ${usable.joinToString(", ") { it.name }}" +
