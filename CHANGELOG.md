@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.4
+
+- **Plex servers that are down say so**: a Plex server that doesn't answer
+  is marked **(offline)** in the channel list and setup wizard, under the
+  name it last gave rather than its address, and Settings no longer counts
+  it as connected. While the channel list is showing, radiotimes checks
+  each minute and clears the mark when the server is back; no restart
+  needed.
+
 ## 0.8.3
 
 - **Pairing away from home**: the pairing screen now offers **Enter its
