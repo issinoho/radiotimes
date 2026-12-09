@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.5
+
+- **Mark Plex items watched or unwatched**: hold OK (or press ☰) on a
+  movie, episode or season for a menu to mark it watched or unwatched;
+  a season marks all its episodes. A movie or episode's details page
+  has the same button and shows **✓ watched**.
+- **Remove from On Deck**: the same menu in On Deck removes an item
+  without marking it watched. If the Plex server keeps listing it,
+  radiotimes still hides it until you play it again.
+- **Android TV Play Next**: on an Android TV box, Plex's On Deck also
+  appears in the home screen's **Play Next** row, with artwork and
+  progress. Selecting a card resumes it. The row may be switched off:
+  Settings → Home screen → Customize channels → Play Next. Fire TV and
+  Google TV home screens only show this row for apps from their own
+  partners, so nothing appears there.
+
 ## 0.8.4
 
 - **Plex servers that are down say so**: a Plex server that doesn't answer
