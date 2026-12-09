@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.7
+
+- **Guide pictures no longer zoomed in**: a programme's picture in the
+  guide's and the player's info panel is shown whole, at its own shape,
+  instead of being cropped into a portrait box. Channels' own pictures
+  are often square or wide; those used to show as a zoomed-in middle
+  with titles cut off. Film posters look as before.
+
 ## 0.8.6
 
 - **Plex episodes show their season's poster**: an episode's details
