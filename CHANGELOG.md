@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.6
+
+- **Plex episodes show their season's poster**: an episode's details
+  page and the player's info panel now show the season's poster (or
+  the show's, if the season has none) instead of a cropped frame from
+  the episode.
+- **Film posters on live channels** come from tvtimes: from tvtimes
+  1.13.0, a film in the guide carries its TMDB poster (when tvtimes has
+  a TMDB key) instead of the channel's frame grab, in the guide's info
+  panel and the player's. Nothing changes in radiotimes for this.
+
 ## 0.8.5
 
 - **Mark Plex items watched or unwatched**: hold OK (or press ☰) on a
