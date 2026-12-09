@@ -6,6 +6,15 @@
          system installer (the user still confirms; Android only accepts it
          if it's signed with the same key as the installed app). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android TV / Google TV: Plex's On Deck in the home screen's
+         "Continue watching" row (WatchNext.kt). Not used on Fire TV. -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
+
+    <!-- To see whether the TV provider is there at all (Android 11+ hides
+         other apps' providers otherwise). -->
+    <queries>
+        <provider android:authorities="android.media.tv" />
+    </queries>
 
     <!-- A TV app: no touchscreen, and the leanback launcher is how Fire TV
          finds it. Neither is required, so it still installs on a phone or
@@ -50,6 +59,22 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"
             android:theme="@style/Theme.Radiotimes.Fullscreen" />
+
+        <!-- Started by the home screen's "Continue watching" cards: resumes a
+             Plex movie or episode. -->
+        <activity
+            android:name=".WatchNextActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+
+        <!-- The cards' artwork, for the launcher: read-only, downloaded
+             posters only (their Plex URLs carry the token, so the launcher
+             never gets those). -->
+        <provider
+            android:name=".WatchNextArt"
+            android:authorities="${applicationId}.watchnext"
+            android:exported="true" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

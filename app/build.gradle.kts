@@ -104,6 +104,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    // Android TV's "Continue watching" row (WatchNext.kt).
+    implementation("androidx.tvprovider:tvprovider:1.0.0")
+
     // QR code for setting up from a phone (encoder only).
     implementation("com.google.zxing:core:3.5.3")
 

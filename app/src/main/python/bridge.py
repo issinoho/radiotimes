@@ -451,6 +451,7 @@ def report_watch(history_path: str, device: str) -> str:
 _plex: list[tv_plex.PlexCreds] = []
 _plex_client_id: str | None = None
 _plex_names_path: Path | None = None
+_plex_hidden_path: Path | None = None
 
 
 def _plex_server(index: int) -> tv_plex.PlexCreds:
@@ -510,10 +511,11 @@ def plex_configure(links_json: str, files_dir: str) -> str:
     one (which keeps its slot so indexes stay aligned). `files_dir` holds
     the persistent Plex client id, so this device stays one device in
     Plex's dashboard across launches."""
-    global _plex, _plex_client_id, _plex_names_path
+    global _plex, _plex_client_id, _plex_names_path, _plex_hidden_path
     links = json.loads(links_json)
     _plex_client_id = tv_plex.load_plex_client_id(Path(files_dir) / "plex_client_id.json")
     _plex_names_path = Path(files_dir) / "plex_names.json"
+    _plex_hidden_path = Path(files_dir) / "plex_hidden.json"
     servers: list[tv_plex.PlexCreds] = []
     out: list[dict[str, Any]] = []
     for link in links:
@@ -591,7 +593,157 @@ def plex_children(server: int, node_json: str | None = None) -> str:
     nodes, error = tv_plex.list_plex_node_children(creds, node)
     if error:
         return _err(error)
+    if node is not None and node.kind == "continue_watching":
+        nodes = _plex_unhidden(creds, nodes)
     return _ok([_node_json(n) for n in nodes])
+
+
+@_guarded
+def plex_mark(server: int, rating_key: str, watched: bool) -> str:
+    """Mark a movie, episode or season (Plex does all its episodes) watched
+    or unwatched; either way its resume point goes."""
+    mark = tv_plex.mark_plex_watched if watched else tv_plex.mark_plex_unwatched
+    ok, error = mark(_plex_server(server), rating_key)
+    return _ok({"ok": True}) if ok else _err(error or "Plex refused")
+
+
+@_guarded
+def plex_remove_on_deck(server: int, rating_key: str) -> str:
+    """Take a movie, or the show whose next episode this is, off On Deck
+    without marking it watched: Plex's own "Remove from Continue Watching"
+    (tvdinner has no call for it).
+
+    Plex documents that action for its Continue Watching row, not for the
+    older /library/onDeck feed tvdinner lists. So if the item is still in
+    the feed afterwards it's hidden on this device too, until it's played
+    again (see _plex_unhidden)."""
+    creds = _plex_server(server)
+    r = requests.put(
+        f"{creds.base_url}/actions/removeFromContinueWatching",
+        params={"ratingKey": rating_key},
+        headers={"Accept": "application/json", "X-Plex-Token": creds.token},
+        timeout=15,
+    )
+    r.raise_for_status()
+    nodes, error = tv_plex.list_plex_node_children(
+        creds, tv_plex.PlexNode(rating_key="continue_watching", title="On Deck", kind="continue_watching")
+    )
+    if error:
+        return _err(error)
+    left = next((n for n in nodes if n.rating_key == rating_key), None)
+    if left is not None:
+        hidden = _plex_load_hidden()
+        hidden.setdefault(creds.base_url, {})[rating_key] = left.watch_progress
+        _plex_save_hidden(hidden)
+    return _ok({"ok": True})
+
+
+def _plex_unhidden(creds: tv_plex.PlexCreds, nodes: list[tv_plex.PlexNode]) -> list[tv_plex.PlexNode]:
+    """On Deck without what was removed here. Playing an item moves its
+    progress, which brings it back; so does watching the show elsewhere,
+    since its next episode is then a different item. Entries that no longer
+    apply are dropped, so the file can't grow for ever."""
+    hidden = _plex_load_hidden()
+    ours = hidden.get(creds.base_url)
+    if not ours:
+        return nodes
+    still = {
+        n.rating_key: ours[n.rating_key]
+        for n in nodes
+        # No progress is not "played": Plex may clear the resume point late.
+        if n.rating_key in ours and n.watch_progress in (None, ours[n.rating_key])
+    }
+    if still != ours:
+        _plex_save_hidden({**hidden, creds.base_url: still})
+    return [n for n in nodes if n.rating_key not in still]
+
+
+def _plex_load_hidden() -> dict[str, dict[str, float | None]]:
+    """{base URL (no token): {rating key: progress when removed}}."""
+    try:
+        hidden = json.loads(_plex_hidden_path.read_text(encoding="utf-8")) if _plex_hidden_path else {}
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in hidden.items() if isinstance(v, dict)} if isinstance(hidden, dict) else {}
+
+
+def _plex_save_hidden(hidden: dict[str, dict[str, float | None]]) -> None:
+    if _plex_hidden_path is None:
+        return
+    # A failure is left to raise: "removed" must not be claimed if it wasn't.
+    tmp = _plex_hidden_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: v for k, v in hidden.items() if v}), encoding="utf-8")
+    tmp.replace(_plex_hidden_path)
+
+
+_WATCH_NEXT_MAX = 10
+
+
+@_guarded
+def plex_watch_next(server: int) -> str:
+    """On Deck as Android TV's "Continue watching" row needs it: what's
+    shown in the app's own On Deck (so what was removed here stays gone),
+    plus the position, duration, when it was last watched and a 16:9
+    image, which tvdinner's nodes don't carry. One GET of the same feed.
+    `node` is what plex_resolve takes. `image` carries the token: Kotlin
+    downloads it and hands the launcher a local copy, never the URL."""
+    creds = _plex_server(server)
+    r = requests.get(
+        f"{creds.base_url}/library/onDeck",
+        headers={"Accept": "application/json", "X-Plex-Token": creds.token},
+        timeout=15,
+    )
+    r.raise_for_status()
+    metas = [m for m in ((r.json().get("MediaContainer") or {}).get("Metadata") or []) if isinstance(m, dict)]
+    metas = [m for m in metas if m.get("type") in ("movie", "episode") and m.get("ratingKey") is not None and m.get("title")]
+    shown = {
+        n.rating_key
+        for n in _plex_unhidden(
+            creds,
+            [
+                tv_plex.PlexNode(
+                    rating_key=str(m["ratingKey"]),
+                    title=str(m["title"]),
+                    kind=str(m["type"]),
+                    watch_progress=tv_plex._leaf_watch_status(m)[1],
+                )
+                for m in metas
+            ],
+        )
+    }
+
+    def number(value: Any) -> int | None:
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def image(m: dict[str, Any]) -> str | None:
+        # Landscape: an episode's own still, a film's backdrop.
+        path = m.get("thumb") if m["type"] == "episode" else (m.get("art") or m.get("thumb"))
+        return _plex_small(tv_plex._relative_image_url(creds, path), 640, 360) if path else None
+
+    out = []
+    for m in metas:
+        key = str(m["ratingKey"])
+        if key not in shown:
+            continue
+        episode = m["type"] == "episode"
+        out.append(
+            {
+                "node": {"rating_key": key, "kind": m["type"], "title": str(m["title"])},
+                "title": str(m["title"]),
+                "series_title": m.get("grandparentTitle") if episode else None,
+                "season": number(m.get("parentIndex")) if episode else None,
+                "episode": number(m.get("index")) if episode else None,
+                "year": number(m.get("year")),
+                "summary": m.get("summary") or None,
+                "duration_ms": number(m.get("duration")),
+                "position_ms": number(m.get("viewOffset")),
+                "last_viewed_ms": viewed * 1000 if (viewed := number(m.get("lastViewedAt"))) else None,
+                "image": image(m),
+            }
+        )
+        if len(out) == _WATCH_NEXT_MAX:
+            break
+    return _ok(out)
 
 
 # Plex's own type numbers for /library/sections/<key>/all?type=...
@@ -893,6 +1045,7 @@ def _plex_extras(creds: tv_plex.PlexCreds, rating_key: str) -> dict[str, Any]:
     ]
     part_id = next((p.get("id") for p in parts if isinstance(p, dict) and p.get("id") is not None), None)
     return {
+        "watched": tv_plex._leaf_watch_status(meta)[0],
         "duration_ms": meta.get("duration") or media.get("duration"),
         "content_rating": meta.get("contentRating"),
         "originally_available": meta.get("originallyAvailableAt"),

@@ -12,6 +12,7 @@ approach tvdinner's own loader tests take, rather than a mocking library.
 from __future__ import annotations
 
 import json
+import urllib.parse
 from datetime import datetime, timezone
 
 import bridge
@@ -724,3 +725,118 @@ def test_report_failure_is_a_redacted_error(engine, tmp_path, monkeypatch) -> No
     monkeypatch.setattr(requests, "post", down)
     error = json.loads(bridge.report_watch(history, ""))["error"]
     assert TOKEN not in error
+
+
+def test_plex_mark_watched_and_unwatched(plex, monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+
+    def get(url: str, *args: object, **kwargs: object):
+        calls.append((url, dict(kwargs["params"])))
+        return _FakeResponse(b"")  # Plex answers with an empty body
+
+    monkeypatch.setattr(requests, "get", get)
+    assert json.loads(bridge.plex_mark(0, "77", True)) == {"ok": True}
+    assert json.loads(bridge.plex_mark(0, "77", False)) == {"ok": True}
+    assert [c[0] for c in calls] == [f"{PLEX}/:/scrobble", f"{PLEX}/:/unscrobble"]
+    assert all(c[1]["key"] == "77" for c in calls)
+
+    def refuse(url: str, *args: object, **kwargs: object):
+        raise requests.ConnectionError(f"refused {url}?X-Plex-Token={PLEX_TOKEN}")
+
+    monkeypatch.setattr(requests, "get", refuse)
+    out = bridge.plex_mark(0, "77", True)
+    assert "error" in json.loads(out) and PLEX_TOKEN not in out
+
+
+ON_DECK_NODE = json.dumps({"rating_key": "continue_watching", "kind": "continue_watching", "title": "On Deck"})
+
+
+def _on_deck_server(monkeypatch, honours: bool, status: int = 200) -> list[dict]:
+    items: list[dict] = [
+        {"ratingKey": "10", "title": "Film", "type": "movie", "viewOffset": 600, "duration": 1000},
+        {"ratingKey": "20", "title": "Ep 2", "type": "episode", "grandparentTitle": "Show"},
+    ]
+
+    def get(url: str, *args: object, **kwargs: object):
+        assert url == f"{PLEX}/library/onDeck"
+        return _FakeResponse({"MediaContainer": {"Metadata": items}})
+
+    def put(url: str, *args: object, **kwargs: object):
+        assert url == f"{PLEX}/actions/removeFromContinueWatching"
+        if honours:
+            items[:] = [i for i in items if i["ratingKey"] != kwargs["params"]["ratingKey"]]
+        return _FakeResponse({}, status=status)
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests, "put", put)
+    return items
+
+
+def _on_deck() -> list[str]:
+    return [n["rating_key"] for n in json.loads(bridge.plex_children(0, ON_DECK_NODE))]
+
+
+def test_plex_remove_on_deck_when_plex_drops_it(plex, monkeypatch, tmp_path) -> None:
+    _on_deck_server(monkeypatch, honours=True)
+    assert json.loads(bridge.plex_remove_on_deck(0, "10")) == {"ok": True}
+    assert _on_deck() == ["20"]
+    assert not (tmp_path / "plex_hidden.json").exists()  # nothing to hide here
+
+
+def test_plex_remove_on_deck_hides_what_plex_still_lists(plex, monkeypatch, tmp_path) -> None:
+    items = _on_deck_server(monkeypatch, honours=False)
+    bridge.plex_remove_on_deck(0, "10")
+    bridge.plex_remove_on_deck(0, "20")
+    assert _on_deck() == []
+    assert PLEX_TOKEN not in (tmp_path / "plex_hidden.json").read_text()
+    del items[0]["viewOffset"]  # resume point cleared late: still removed
+    assert _on_deck() == []
+    items[0]["viewOffset"] = 700  # played again: back
+    assert _on_deck() == ["10"]
+    items[1]["ratingKey"] = "21"  # the show moved on to its next episode
+    assert _on_deck() == ["10", "21"]
+    assert json.loads((tmp_path / "plex_hidden.json").read_text()) == {}
+
+
+def test_plex_remove_on_deck_failure_is_an_error(plex, monkeypatch) -> None:
+    _on_deck_server(monkeypatch, honours=False, status=404)
+    assert "error" in json.loads(bridge.plex_remove_on_deck(0, "10"))
+    assert _on_deck() == ["10", "20"]
+
+
+@pytest.mark.parametrize("junk", ["not json", "[]", '{"x": 1}'])
+def test_plex_damaged_hidden_file_is_ignored(plex, monkeypatch, tmp_path, junk) -> None:
+    _on_deck_server(monkeypatch, honours=False)
+    (tmp_path / "plex_hidden.json").write_text(junk)
+    assert _on_deck() == ["10", "20"]
+
+
+def test_plex_watch_next(plex, monkeypatch, tmp_path) -> None:
+    items = _on_deck_server(monkeypatch, honours=False)
+    items[0].update({"art": "/library/metadata/10/art/1", "thumb": "/library/metadata/10/thumb/1",
+                     "lastViewedAt": 1700000000, "year": 2006, "summary": "Bond."})
+    items[1].update({"thumb": "/library/metadata/20/thumb/1", "parentIndex": 1, "index": 2, "duration": 3000})
+    items.append({"ratingKey": "30", "title": "A show", "type": "show"})  # never a show itself
+    out = json.loads(bridge.plex_watch_next(0))
+    assert [i["node"] for i in out] == [
+        {"rating_key": "10", "kind": "movie", "title": "Film"},
+        {"rating_key": "20", "kind": "episode", "title": "Ep 2"},
+    ]
+    film, ep = out
+    assert (film["position_ms"], film["duration_ms"], film["last_viewed_ms"]) == (600, 1000, 1700000000000)
+    assert film["series_title"] is None and film["year"] == 2006
+    assert "art" in urllib.parse.unquote(film["image"])  # the backdrop, landscape
+    assert (ep["series_title"], ep["season"], ep["episode"]) == ("Show", 1, 2)
+    assert ep["position_ms"] is None and ep["last_viewed_ms"] is None
+    # What was removed from On Deck here stays out of the TV's row too.
+    bridge.plex_remove_on_deck(0, "10")
+    assert [i["node"]["rating_key"] for i in json.loads(bridge.plex_watch_next(0))] == ["20"]
+
+
+def test_plex_watch_next_failure_never_carries_the_token(plex, monkeypatch) -> None:
+    def refuse(url: str, *args: object, **kwargs: object):
+        raise requests.ConnectionError(f"refused {url}?X-Plex-Token={PLEX_TOKEN}")
+
+    monkeypatch.setattr(requests, "get", refuse)
+    out = bridge.plex_watch_next(0)
+    assert "error" in json.loads(out) and PLEX_TOKEN not in out

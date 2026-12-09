@@ -70,6 +70,8 @@ class PlexDetail(val json: String) {
     val subtitles = list("subtitles") + (o.optJSONArray("sidecar_subtitles") ?: JSONArray()).let { a ->
         (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("label")?.ifEmpty { null } }
     }
+    /** Null when the details couldn't be fetched. */
+    val watched: Boolean? = if (o.isNull("watched")) null else o.optBoolean("watched")
     val durationMs = if (o.isNull("duration_ms")) null else o.optLong("duration_ms").takeIf { it > 0 }
     val season = if (o.isNull("season")) null else o.optInt("season")
     val episode = if (o.isNull("episode")) null else o.optInt("episode")
@@ -91,7 +93,7 @@ private fun clock(seconds: Double): String {
  * in the browser; the buttons play it (resuming, or from the start).
  */
 @Composable
-fun PlexDetailScreen(detail: PlexDetail, onPlay: (fromStart: Boolean) -> Unit) {
+fun PlexDetailScreen(detail: PlexDetail, onMark: (watched: Boolean) -> Unit, onPlay: (fromStart: Boolean) -> Unit) {
     // The synopsis and credits scroll with ↑/↓: focus sits on the one row of
     // buttons, so the keys are otherwise unused. Seen here first, before
     // focus handling, as the buttons' ancestor.
@@ -126,6 +128,7 @@ fun PlexDetailScreen(detail: PlexDetail, onPlay: (fromStart: Boolean) -> Unit) {
                 Text(
                     listOfNotNull(
                         detail.year, detail.contentRating, detail.durationMs?.let(::runtime), detail.rating?.let { "★ $it" },
+                        "✓ watched".takeIf { detail.watched == true },
                     ).joinToString("   ·   "),
                     color = Palette.text, fontSize = 16.sp,
                 )
@@ -163,12 +166,17 @@ fun PlexDetailScreen(detail: PlexDetail, onPlay: (fromStart: Boolean) -> Unit) {
                     }
                 }
                 val first = remember { FocusRequester() }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (resume != null) {
                         Button(onClick = { onPlay(false) }, modifier = Modifier.focusRequester(first).focusRing()) { Text("▶  Resume from ${clock(resume)}") }
                         OutlinedButton(onClick = { onPlay(true) }, modifier = Modifier.focusRing()) { Text("↺  Play from the start") }
                     } else {
                         Button(onClick = { onPlay(true) }, modifier = Modifier.focusRequester(first).focusRing()) { Text("▶  Play") }
+                    }
+                    detail.watched?.let { watched ->
+                        OutlinedButton(onClick = { onMark(!watched) }, modifier = Modifier.focusRing()) {
+                            Text(if (watched) "Mark unwatched" else "✓  Mark watched", maxLines = 1)
+                        }
                     }
                 }
                 LaunchedEffect(detail.json) {

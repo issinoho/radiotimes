@@ -576,6 +576,8 @@ class VodPlayerActivity : ComponentActivity() {
         val position = if (state == "stopped" && exo.playbackState == Player.STATE_ENDED) duration else exo.currentPosition
         val key = item.ratingKey
         val sessionId = session
+        // Queued behind this report on the Plex thread, after a pause for Plex to catch up.
+        if (state == "stopped") WatchNext.requestSync()
         lifecycleScope.launch {
             val json = Engine.callPlex("plex_report", server, sessionId, key, state, position / 1000.0, duration / 1000.0)
             bridgeError(json)?.let { Log.w(TAG, "vod | report $state failed: ${redactTokens(it)}") }

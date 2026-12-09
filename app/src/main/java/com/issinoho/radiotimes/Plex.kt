@@ -32,7 +32,14 @@ data class PlexNode(
 }
 
 /** [error] is a link that can't be used at all; a good link to a server that's down is just not [reachable]. */
-data class PlexServer(val index: Int, val name: String, val error: String?, val reachable: Boolean = true) {
+data class PlexServer(
+    val index: Int,
+    val name: String,
+    val error: String?,
+    val reachable: Boolean = true,
+    /** No token in it: a stable name for the server across relinks (see WatchNext.serverId). */
+    val baseUrl: String? = null,
+) {
     val usable get() = error == null
     val label get() = if (reachable) name else "$name (offline)"
 }
@@ -100,7 +107,7 @@ object Plex {
             val arr = JSONArray(json)
             _servers.value = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                PlexServer(i, o.optString("name").ifEmpty { "Plex ${i + 1}" }, o.str("error"), o.optBoolean("reachable", true))
+                PlexServer(i, o.optString("name").ifEmpty { "Plex ${i + 1}" }, o.str("error"), o.optBoolean("reachable", true), o.str("base_url"))
             }
             Log.i(TAG, "plex | ${_servers.value.joinToString { s -> s.error?.let { "#${s.index} invalid" } ?: s.label }}")
         }

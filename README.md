@@ -414,13 +414,21 @@ clear the tvtimes link under **Settings → Advanced** and choose **Save
   **Recently Added** and **Recently Released** tabs), shows → seasons →
   episodes. OK on a movie or episode opens its details (summary, cast,
   director, genres, runtime, file quality, progress) with **Resume** /
-  **Play from the start**. Plays the file directly with a seek bar, or,
+  **Play from the start**. Hold OK (or press ☰) on a movie, episode or
+  season to **mark it watched or unwatched**, or in On Deck to **remove
+  it**. Plays the file directly with a seek bar, or,
   when the device can't decode it, a version your Plex server converts
   on the fly. **Skip intro** / **Skip credits** (or **Next episode**) at
   Plex's markers; audio and subtitle tracks, including Plex's sidecar
   subtitle files; **subtitles found online** through the Plex server's
   own search (☰ → Find subtitles online); progress reported back to
-  Plex; the next episode starts when one ends.
+  Plex; the next episode starts when one ends. On an **Android TV**
+  box, On Deck also goes into the home screen's **Play Next** row
+  (Settings → Home screen → Customize channels → Play Next, if it's
+  off); selecting a card resumes it. Not on Fire TV, whose home screen
+  takes that row only from Amazon's partners, and Google TV's
+  **Continue watching** shows only apps Google has signed up, so it
+  doesn't appear there either.
 - **Updates:** when a newer release is out, the channel list says so.
   **Settings → Check for updates** checks at once and installs it (the
   first time, Fire OS asks to allow radiotimes to install apps).
@@ -472,11 +480,12 @@ TV; the tvtimes pairing above would avoid the LAN path entirely, and does once t
 | | Back | back to the list |
 | Plex | OK | open a list, or a movie/episode's details |
 | | OK on Resume / Play | play |
+| | hold OK, or ☰, on a movie, episode or season | menu: mark as watched / unwatched; in On Deck, also remove it |
 | | Back | up a level |
 | Plex player | OK | controls and what's playing (again: pause) — or press the Skip / Next episode button when it shows |
 | | ☰ / Info, or **More** in the controls' bottom row | full details of what's playing, picture size, subtitles on/off, find subtitles online |
 | | ⏯ ⏩ ⏪ | play/pause, forward 30 s, back 10 s |
-| Live TV and Plex | hold OK | picture size: Fit → Zoom → Stretch |
+| Live TV and Plex player | hold OK | picture size: Fit → Zoom → Stretch |
 | | ↑ ↓ ← → | show the seek bar and controls |
 | | ⏪ ⏩ | back 10 s / forward 30 s |
 | | Back | hide controls, then leave (progress is saved to Plex) |

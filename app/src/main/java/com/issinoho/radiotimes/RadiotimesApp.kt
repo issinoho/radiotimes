@@ -25,6 +25,8 @@ class RadiotimesApp : Application() {
         // are no-ops when MainActivity repeats them.
         Tv.init(this)
         Plex.configure(Prefs.plexLinks(this), filesDir.absolutePath)
+        // Android TV / Google TV only: Plex's On Deck in "Continue watching".
+        WatchNext.start(this)
         Prefs.tvtimesUrl(this)?.let { if (Tv.lineup.value == Tv.Lineup.Idle) Tv.connect(it, cacheDir.absolutePath) }
     }
 

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -36,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,7 +63,9 @@ import kotlinx.coroutines.launch
 /**
  * Browsing one Plex server: libraries (with tvdinner's "On Deck" first),
  * then a poster grid, shows → seasons → an episode list. OK drills in or
- * plays; Back goes up a level, and out at the top.
+ * plays; Back goes up a level, and out at the top. Holding OK, or ☰, opens
+ * a menu on a movie, episode or season: mark watched / unwatched, and in On
+ * Deck remove it.
  */
 class PlexActivity : ComponentActivity() {
     /** One level of the drill-down. `focus` is restored when coming back up to it. */
@@ -74,6 +79,11 @@ class PlexActivity : ComponentActivity() {
         var view by mutableStateOf("all")
         /** False after a tab switch, so the reloaded grid doesn't pull focus off the tabs. */
         var grabFocus = true
+        /** Bumped when the focused item has gone, to lay the list out afresh with focus on its neighbour. */
+        var generation by mutableStateOf(0)
+        /** Something was watched or marked further down; reload on the way back up. */
+        var stale = false
+        val isOnDeck get() = node?.kind == "continue_watching"
         val isSearch get() = node?.kind == SEARCH
         val isLibrary get() = node?.kind == "library_movie" || node?.kind == "library_show"
         val isDetail get() = node != null && !node.container && !isSearch
@@ -81,6 +91,21 @@ class PlexActivity : ComponentActivity() {
 
     private val stack = mutableStateListOf<Level>()
     private var server = 0
+
+    private class MenuAction(val label: String, val run: () -> Unit)
+    private class Menu(val title: String, val actions: List<MenuAction>)
+
+    /**
+     * Drawn over the list; focus stays on the item underneath (moving it
+     * here and back would lose the item) and [dispatchKeyEvent] has the keys.
+     */
+    private val menu = mutableStateOf<Menu?>(null)
+    private val menuIndex = mutableStateOf(0)
+    /** Key of the item with focus, or null when it's on the tabs or search box. */
+    private val focusedKey = mutableStateOf<String?>(null)
+    private var okDown: KeyEvent? = null
+    private var okHeld = false
+    private var menuKeyDown = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,16 +117,23 @@ class PlexActivity : ComponentActivity() {
             RadiotimesTheme {
                 Surface(Modifier.fillMaxSize(), color = Palette.background) {
                     BackHandler {
-                        if (stack.size > 1) stack.removeAt(stack.lastIndex) else finish()
+                        if (stack.size > 1) pop() else finish()
                     }
                     val level = stack.lastOrNull() ?: return@Surface
                     val detail = level.detail
                     when {
-                        level.isDetail && detail != null -> PlexDetailScreen(detail) { fromStart ->
-                            startActivity(VodPlayerActivity.intent(this@PlexActivity, server, detail.json, fromStart))
-                        }
+                        level.isDetail && detail != null -> PlexDetailScreen(
+                            detail,
+                            onMark = { watched -> mark(level.node!!, watched) },
+                            onPlay = { fromStart ->
+                                // Watched/in-progress state will move on.
+                                stack.forEach { it.stale = true }
+                                startActivity(VodPlayerActivity.intent(this@PlexActivity, server, detail.json, fromStart))
+                            },
+                        )
                         else -> Browser(path = stack.map { it.title }, level = level, onOpen = ::open, onSearch = ::search, onView = ::switchView)
                     }
+                    menu.value?.let { ActionMenu(it.title, it.actions.map { a -> a.label }, menuIndex.value) }
                 }
             }
         }
@@ -113,7 +145,15 @@ class PlexActivity : ComponentActivity() {
         stack.lastOrNull()?.takeIf { it.items != null || it.detail != null }?.let { reload(it) }
     }
 
+    private fun pop() {
+        focusedKey.value = null
+        stack.removeAt(stack.lastIndex)
+        // The libraries themselves have no watched state.
+        stack.last().takeIf { it.stale && it.node != null }?.let { reload(it) }
+    }
+
     private fun push(level: Level) {
+        focusedKey.value = null
         stack.add(level)
         reload(level)
     }
@@ -123,6 +163,9 @@ class PlexActivity : ComponentActivity() {
             level.items = emptyList()
             return
         }
+        level.stale = false
+        val view = level.view
+        val query = level.query
         lifecycleScope.launch {
             val json = when {
                 level.isSearch -> Engine.callPlex("plex_search", server, level.query)
@@ -130,8 +173,11 @@ class PlexActivity : ComponentActivity() {
                 level.isLibrary -> Engine.callPlex("plex_library_view", server, level.node!!.json, level.view)
                 else -> Engine.callPlex("plex_children", server, level.node?.json)
             }
+            // The tab or search moved on meanwhile; its own load is coming.
+            if (level.view != view || level.query != query) return@launch
             val error = bridgeError(json)
             if (error != null) {
+                level.stale = true // still needs it, next time up
                 level.error = redactTokens(error)
                 Log.w(TAG, "plex | ${level.title}: ${level.error}")
                 return@launch
@@ -140,9 +186,141 @@ class PlexActivity : ComponentActivity() {
             when {
                 level.isDetail -> level.detail = PlexDetail(json)
                 level.node == null -> level.items = listOf(searchNode) + parsePlexNodes(json)
-                else -> level.items = parsePlexNodes(json)
+                else -> show(level, parsePlexNodes(json))
             }
         }
+    }
+
+    /** Replace a list, keeping focus where it was, or on whatever took that place if the item has gone. */
+    private fun show(level: Level, items: List<PlexNode>) {
+        val old = level.items
+        if (old != null && level === stack.lastOrNull()) {
+            val was = focusedKey.value?.let { key -> old.indexOfFirst { it.key == key } }?.takeIf { it >= 0 }
+            if (was != null && items.none { it.key == old[was].key }) {
+                level.focus = was.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+                level.grabFocus = true
+                level.generation++
+                focusedKey.value = null
+            }
+        }
+        level.items = items
+    }
+
+    private val PlexNode.key get() = kind + ratingKey
+
+    private fun actionsFor(level: Level, node: PlexNode, watched: Boolean, started: Boolean): List<MenuAction> = buildList {
+        if (node.kind !in MARKABLE) return@buildList
+        // Part-watched can go either way.
+        if (!watched) add(MenuAction("Mark as watched") { mark(node, true) })
+        if (watched || started) add(MenuAction("Mark as unwatched") { mark(node, false) })
+        if (level.isOnDeck) add(MenuAction("Remove from On Deck") { removeFromOnDeck(node) })
+    }
+
+    /** The menu for the focused item (or the details page showing), or null if it has none. */
+    private fun menuFor(level: Level): Menu? {
+        val detail = level.detail
+        if (level.isDetail) {
+            val watched = detail?.watched ?: return null
+            return Menu(detail.title, actionsFor(level, level.node!!, watched, detail.resumeSeconds != null))
+        }
+        val node = level.items?.find { it.key == focusedKey.value } ?: return null
+        val title = node.seriesTitle?.let { "$it  ·  ${node.title}" } ?: node.title
+        return Menu(title, actionsFor(level, node, node.watched, node.progress != null)).takeIf { it.actions.isNotEmpty() }
+    }
+
+    private fun openMenu(m: Menu) {
+        menuIndex.value = 0
+        menu.value = m
+    }
+
+    private fun mark(node: PlexNode, watched: Boolean) =
+        change("Couldn't mark ${node.title}") { Engine.callPlex("plex_mark", server, node.ratingKey, watched) }
+
+    private fun removeFromOnDeck(node: PlexNode) =
+        change("Couldn't remove ${node.title}") { Engine.callPlex("plex_remove_on_deck", server, node.ratingKey) }
+
+    private fun change(failure: String, call: suspend () -> String) {
+        lifecycleScope.launch {
+            val error = bridgeError(call())
+            if (error != null) {
+                Log.w(TAG, "plex | $failure: ${redactTokens(error)}")
+                Toast.makeText(this@PlexActivity, "$failure: ${redactTokens(error)}", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            stack.forEach { it.stale = true }
+            WatchNext.requestSync()
+            stack.lastOrNull()?.takeIf { it.node != null && (it.items != null || it.detail != null) }?.let { reload(it) }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val ok = event.keyCode in OK_KEYS
+        val up = event.action == KeyEvent.ACTION_UP
+        // ☰ acts on its own press and release, so a release that began
+        // elsewhere (the player closing) does nothing here.
+        if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+            if (!up) {
+                menuKeyDown = true
+            } else if (menuKeyDown) {
+                menuKeyDown = false
+                if (menu.value != null) menu.value = null else stack.lastOrNull()?.let(::menuFor)?.let(::openMenu)
+            }
+            return true
+        }
+        val open = menu.value
+        if (open != null) {
+            when {
+                // The release that ends the hold which opened the menu isn't a choice.
+                ok && okHeld -> if (up) okHeld = false
+                ok && !up -> if (event.repeatCount == 0) okDown = event
+                ok -> if (okDown != null) {
+                    okDown = null
+                    menu.value = null
+                    open.actions[menuIndex.value].run()
+                }
+                event.keyCode == KeyEvent.KEYCODE_BACK -> if (up) menu.value = null
+                event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> if (!up) menuIndex.value = (menuIndex.value - 1).coerceAtLeast(0)
+                event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ->
+                    if (!up) menuIndex.value = (menuIndex.value + 1).coerceAtMost(open.actions.lastIndex)
+                // Volume, media keys and the like.
+                event.keyCode !in ARROWS -> return super.dispatchKeyEvent(event)
+            }
+            return true
+        }
+        if (ok && okHeld) { // the menu was closed with OK still down
+            if (up) okHeld = false
+            return true
+        }
+        // On a list item OK's press is kept back until it's known to be a
+        // tap: the item acts on release, and must see neither half of a hold.
+        if (ok && !up && event.repeatCount == 0) {
+            val level = stack.lastOrNull()
+            if (level != null && !level.isDetail && menuFor(level) != null) {
+                okDown = event
+                return true
+            }
+            okDown = null
+        }
+        val held = okDown
+        if (ok && held != null) {
+            okDown = null
+            if (up) {
+                super.dispatchKeyEvent(held)
+                return super.dispatchKeyEvent(event)
+            }
+            // First repeat: a hold.
+            okHeld = true
+            stack.lastOrNull()?.let(::menuFor)?.let(::openMenu)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        okDown = null
+        okHeld = false
+        menuKeyDown = false
     }
 
     private fun switchView(view: String) {
@@ -171,6 +349,11 @@ class PlexActivity : ComponentActivity() {
         private const val EXTRA_SERVER = "server"
         private const val EXTRA_NAME = "name"
         private const val SEARCH = "search"
+        private val MARKABLE = setOf("movie", "episode", "season")
+        private val OK_KEYS = intArrayOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
+        private val ARROWS = intArrayOf(
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+        )
 
         /** A tile at the top of the libraries, not a Plex node. */
         private val searchNode = PlexNode(
@@ -193,7 +376,17 @@ class PlexActivity : ComponentActivity() {
         onSearch: (String) -> Unit,
         onView: (String) -> Unit,
     ) {
-        var focused by remember(level, level.view) { mutableStateOf<PlexNode?>(null) }
+        var lastKey by remember(level, level.view) { mutableStateOf<String?>(null) }
+        // By key, so a reload (watched state moved on) shows here too.
+        val focused = level.items?.find { it.key == lastKey }
+        val onFocus = { node: PlexNode, has: Boolean ->
+            if (has) {
+                lastKey = node.key
+                focusedKey.value = node.key
+            } else if (focusedKey.value == node.key) {
+                focusedKey.value = null
+            }
+        }
         Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Plex", color = Palette.accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -210,7 +403,7 @@ class PlexActivity : ComponentActivity() {
                 SearchBox(level.query, onSearch)
                 Spacer(Modifier.height(8.dp))
             }
-            FocusedSummary(focused, Modifier.fillMaxWidth().height(78.dp))
+            FocusedSummary(focused, focused?.kind in MARKABLE, Modifier.fillMaxWidth().height(78.dp))
             if (level.isLibrary) {
                 ViewTabs(level.view, onView)
                 Spacer(Modifier.height(10.dp))
@@ -223,9 +416,9 @@ class PlexActivity : ComponentActivity() {
                 level.error != null && items == null -> Message("Couldn't load: ${level.error}")
                 items == null -> Message("Loading…")
                 items.isEmpty() -> Message("Nothing here")
-                level.node == null -> Tiles(items, level.focus, { focused = it }, onOpen)
-                level.node.kind == "season" -> Episodes(items, level.focus, { focused = it }, onOpen)
-                else -> Posters(items, level.focus, level.grabFocus, { focused = it }, onOpen)
+                level.node == null -> Tiles(items, level.focus, onFocus, onOpen)
+                level.node.kind == "season" -> key(level.generation) { Episodes(items, level.focus, onFocus, onOpen) }
+                else -> key(level.generation) { Posters(items, level.focus, level.grabFocus, onFocus, onOpen) }
             }
         }
     }
@@ -287,7 +480,7 @@ private fun Message(text: String) {
 }
 
 @Composable
-private fun FocusedSummary(node: PlexNode?, modifier: Modifier) {
+private fun FocusedSummary(node: PlexNode?, hasMenu: Boolean, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         node ?: return@Column
         // An episode's subtitle already names the show ("Show · S01E04 · …").
@@ -298,8 +491,32 @@ private fun FocusedSummary(node: PlexNode?, modifier: Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             node.subtitle?.let { Text(it, color = Palette.dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             if (node.watched) Text("   ✓ watched", color = Palette.accent, fontSize = 15.sp)
+            if (hasMenu) Text("   Hold OK or ☰ for options", color = Palette.dim, fontSize = 13.sp, maxLines = 1)
         }
         node.progress?.let { ProgressBar(it, Modifier.width(240.dp)) }
+    }
+}
+
+/** Display only: PlexActivity moves [selected] and acts on it. */
+@Composable
+private fun ActionMenu(title: String, labels: List<String>, selected: Int) {
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.width(380.dp).clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, color = Palette.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            labels.forEachIndexed { i, label ->
+                Text(
+                    label,
+                    color = Palette.text, fontSize = 17.sp,
+                    modifier = Modifier.fillMaxWidth().card(i == selected)
+                        .background(if (i == selected) Palette.focus else Color.Transparent)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+            Text("OK  choose      Back  cancel", color = Palette.dim, fontSize = 13.sp)
+        }
     }
 }
 
@@ -324,7 +541,7 @@ private fun Modifier.card(focused: Boolean): Modifier =
         .border(3.dp, if (focused) Palette.text else Color.Transparent, RoundedCornerShape(8.dp))
 
 @Composable
-private fun Tiles(items: List<PlexNode>, focus: Int, onFocus: (PlexNode) -> Unit, onOpen: (PlexNode, Int) -> Unit) {
+private fun Tiles(items: List<PlexNode>, focus: Int, onFocus: (PlexNode, Boolean) -> Unit, onOpen: (PlexNode, Int) -> Unit) {
     val state = rememberLazyGridState(initialFirstVisibleItemIndex = focus)
     val requester = rememberRestoredFocus(focus)
     LazyVerticalGrid(
@@ -340,7 +557,7 @@ private fun Tiles(items: List<PlexNode>, focus: Int, onFocus: (PlexNode) -> Unit
                     .then(if (i == focus) Modifier.focusRequester(requester) else Modifier)
                     .card(hasFocus)
                     .background(if (hasFocus) Palette.focus else Palette.surface)
-                    .onFocusChanged { hasFocus = it.isFocused; if (it.isFocused) onFocus(node) }
+                    .onFocusChanged { hasFocus = it.isFocused; onFocus(node, it.isFocused) }
                     .clickable { onOpen(node, i) }
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.CenterStart,
@@ -355,7 +572,7 @@ private fun Tiles(items: List<PlexNode>, focus: Int, onFocus: (PlexNode) -> Unit
 }
 
 @Composable
-private fun Posters(items: List<PlexNode>, focus: Int, grabFocus: Boolean, onFocus: (PlexNode) -> Unit, onOpen: (PlexNode, Int) -> Unit) {
+private fun Posters(items: List<PlexNode>, focus: Int, grabFocus: Boolean, onFocus: (PlexNode, Boolean) -> Unit, onOpen: (PlexNode, Int) -> Unit) {
     val state = rememberLazyGridState(initialFirstVisibleItemIndex = focus)
     val requester = rememberRestoredFocus(focus, enabled = grabFocus)
     LazyVerticalGrid(
@@ -368,7 +585,7 @@ private fun Posters(items: List<PlexNode>, focus: Int, grabFocus: Boolean, onFoc
             Column(
                 Modifier
                     .then(if (i == focus) Modifier.focusRequester(requester) else Modifier)
-                    .onFocusChanged { hasFocus = it.isFocused; if (it.isFocused) onFocus(node) }
+                    .onFocusChanged { hasFocus = it.isFocused; onFocus(node, it.isFocused) }
                     .clickable { onOpen(node, i) },
             ) {
                 Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).card(hasFocus).background(Palette.surface)) {
@@ -402,7 +619,7 @@ private fun Posters(items: List<PlexNode>, focus: Int, grabFocus: Boolean, onFoc
 }
 
 @Composable
-private fun Episodes(items: List<PlexNode>, focus: Int, onFocus: (PlexNode) -> Unit, onOpen: (PlexNode, Int) -> Unit) {
+private fun Episodes(items: List<PlexNode>, focus: Int, onFocus: (PlexNode, Boolean) -> Unit, onOpen: (PlexNode, Int) -> Unit) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = focus)
     val requester = rememberRestoredFocus(focus)
     LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(4.dp)) {
@@ -414,7 +631,7 @@ private fun Episodes(items: List<PlexNode>, focus: Int, onFocus: (PlexNode) -> U
                     .then(if (i == focus) Modifier.focusRequester(requester) else Modifier)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (hasFocus) Palette.focus else Color.Transparent)
-                    .onFocusChanged { hasFocus = it.isFocused; if (it.isFocused) onFocus(node) }
+                    .onFocusChanged { hasFocus = it.isFocused; onFocus(node, it.isFocused) }
                     .clickable { onOpen(node, i) }
                     .padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
