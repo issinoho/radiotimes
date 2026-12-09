@@ -382,13 +382,7 @@ private fun InfoPanel(info: GuideInfo, schedule: List<Programme>, now: Long) {
         }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            p?.poster?.let { url ->
-                coil.compose.AsyncImage(
-                    model = url, contentDescription = null,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.width(150.dp).height(225.dp).clip(RoundedCornerShape(8.dp)),
-                )
-            }
+            p?.poster?.let { url -> ProgrammeArt(url, height = 225.dp, corner = 8.dp) }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     p?.description ?: "No description.",

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -150,4 +151,25 @@ fun Modifier.focusRing(): Modifier = composed {
     this
         .onFocusChanged { focused = it.isFocused }
         .border(3.dp, if (focused) Palette.text else Color.Transparent, RoundedCornerShape(50))
+}
+
+/**
+ * A programme's guide image at a fixed [height], as wide as its own shape
+ * (from a 2:3 poster up to 16:9) and never cropped. Channels send all
+ * sorts: a TMDB poster from tvtimes for films, but often square or
+ * landscape key art, which a fixed portrait box cut down to a zoomed-in
+ * middle. Portrait until the image has loaded.
+ */
+@Composable
+fun ProgrammeArt(url: String, height: Dp, corner: Dp) {
+    var aspect by remember(url) { mutableStateOf(2f / 3f) }
+    AsyncImage(
+        model = url, contentDescription = null,
+        contentScale = ContentScale.Fit,
+        onSuccess = { state ->
+            val size = state.painter.intrinsicSize
+            if (size.width > 0f && size.height > 0f) aspect = (size.width / size.height).coerceIn(2f / 3f, 16f / 9f)
+        },
+        modifier = Modifier.height(height).width(height * aspect).clip(RoundedCornerShape(corner)),
+    )
 }

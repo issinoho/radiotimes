@@ -779,13 +779,7 @@ private fun LivePanel(
                     )
                     p.category?.let { Text(it, color = Palette.accent, fontSize = 15.sp) }
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        p.poster?.let {
-                            coil.compose.AsyncImage(
-                                model = it, contentDescription = null,
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier.size(100.dp, 150.dp).clip(RoundedCornerShape(6.dp)),
-                            )
-                        }
+                        p.poster?.let { ProgrammeArt(it, height = 150.dp, corner = 6.dp) }
                         Text(p.description ?: "No description.", color = Palette.text, fontSize = 16.sp, lineHeight = 23.sp, modifier = Modifier.weight(1f))
                     }
                 }
