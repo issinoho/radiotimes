@@ -409,6 +409,26 @@ def test_plex_library_children_and_resolve(plex) -> None:
         {"id": "501", "language": "en", "label": "English (AC3 5.1)", "selected": True},
         {"id": "502", "language": "fra", "label": "Français (AAC Stereo)", "selected": False},
     ]
+    assert item["season_poster"] is None  # a film keeps its own poster
+
+
+@pytest.mark.parametrize(
+    ("art", "expected"),
+    [
+        ({"parentThumb": "/library/metadata/20/thumb/1", "grandparentThumb": "/library/metadata/19/thumb/1"}, "/library/metadata/20/thumb/1"),
+        ({"grandparentThumb": "/library/metadata/19/thumb/1"}, "/library/metadata/19/thumb/1"),  # no season art: the show's
+        ({}, "/library/metadata/21/thumb/1"),  # neither: the episode's own still
+    ],
+)
+def test_plex_episode_poster_is_the_season_art(plex, monkeypatch, art, expected) -> None:
+    episode = {"ratingKey": "21", "title": "Ep 2", "type": "episode", "grandparentTitle": "Show",
+               "parentIndex": 1, "index": 2, "duration": 3000, "thumb": "/library/metadata/21/thumb/1",
+               "parentRatingKey": "20", "grandparentRatingKey": "19",
+               "Media": [{"Part": [{"id": 5, "key": "/library/parts/5/ep.mkv"}]}], **art}
+    monkeypatch.setitem(PLEX_ROUTES, "/library/metadata/21", {"MediaContainer": {"Metadata": [episode]}})
+    node = json.dumps({"rating_key": "21", "kind": "episode", "title": "Ep 2"})
+    item = json.loads(bridge.plex_resolve(0, node))
+    assert item["poster"] == f"{PLEX}{expected}?X-Plex-Token={PLEX_TOKEN}"
 
 
 def test_plex_resolve_survives_missing_details(plex, monkeypatch) -> None:

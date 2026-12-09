@@ -808,12 +808,13 @@ def plex_resolve(server: int, node_json: str) -> str:
         return {"start": m.start_seconds, "end": m.end_seconds} if m else None
 
     creds = _plex_server(server)
+    extras = _plex_extras(creds, str(item.rating_key))
     return _ok(
         {
-            **_plex_extras(creds, str(item.rating_key)),
+            **extras,
             "title": item.title,
             "url": item.url,
-            "poster": item.poster_url,
+            "poster": extras.get("season_poster") or item.poster_url,
             "backdrop": item.backdrop_url,
             "year": item.year,
             "rating": item.rating,
@@ -1056,6 +1057,11 @@ def _plex_extras(creds: tv_plex.PlexCreds, rating_key: str) -> dict[str, Any]:
         "writers": tags("Writer", 3),
         "season": meta.get("parentIndex"),
         "episode": meta.get("index"),
+        # An episode's own thumb is a frame from it; its season's poster
+        # (else the show's) is the portrait art a film gets.
+        "season_poster": tv_plex._relative_image_url(creds, meta.get("parentThumb") or meta.get("grandparentThumb"))
+        if meta.get("type") == "episode"
+        else None,
         "video": _video_label(media),
         "audio": audio.get("displayTitle") if audio else None,
         "audio_streams": audio_streams,
