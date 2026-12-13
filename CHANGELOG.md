@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.8
+
+- **Plex works away from home**: a Plex server linked through
+  plex.tv/link is now reached through its own internet address when
+  its home address doesn't answer, so a TV linked at home keeps its
+  Plex libraries elsewhere (and the reverse). The server needs Plex's
+  **Remote Access** turned on; Plex's relay isn't used. Links made by
+  0.8.7 or earlier only know the home address: link Plex again
+  (Settings → Link Plex account) to add the internet one.
+- **Plex setup tells the truth about offline servers**: the wizard's
+  Plex step no longer says "Found ✓" next to servers that don't
+  answer, and its last screen no longer ticks Plex when none of them
+  does. Servers that don't answer are listed as such, with a pointer
+  to Remote Access.
+
 ## 0.8.7
 
 - **Guide pictures no longer zoomed in**: a programme's picture in the
