@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -252,6 +253,19 @@ class PlayerActivity : ComponentActivity() {
                 val text = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_TEXT }
                 textAvailable.value = text.any { it.isSupported }
                 textOn.value = text.any { it.isSelected }
+                // A video track no renderer can decode raises no error:
+                // ExoPlayer plays the sound alone, no first frame ever comes,
+                // and "Connecting…" would stay up for good. Seen with UK SD
+                // aerial channels (MPEG-2 video) on a tablet: Android lists
+                // its MPEG-2 decoder for TV devices only. Say so, and stop,
+                // which also frees the tuner (and a relay slot) the stream holds.
+                val video = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_VIDEO }
+                if (video.isNotEmpty() && video.none { it.isSupported(/* allowExceedsCapabilities= */ true) } && status.value !is Status.Failed) {
+                    val mime = video.first().getTrackFormat(0).sampleMimeType
+                    Log.w(TAG, "play | ${channel?.name}: no decoder on this device for $mime video")
+                    status.value = Status.Failed("This device can't play this channel's picture (${videoName(mime)} video)")
+                    exo.stop()
+                }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -490,6 +504,15 @@ class PlayerActivity : ComponentActivity() {
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "This device can't decode the stream"
         else -> "Playback failed (${error.errorCodeName})"
+    }
+
+    private fun videoName(mime: String?): String = when (mime) {
+        MimeTypes.VIDEO_MPEG2 -> "MPEG-2"
+        MimeTypes.VIDEO_MPEG -> "MPEG-1"
+        MimeTypes.VIDEO_H264 -> "H.264"
+        MimeTypes.VIDEO_H265 -> "HEVC"
+        null -> "unknown"
+        else -> mime.substringAfter('/').uppercase()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
