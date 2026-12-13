@@ -358,6 +358,12 @@ in, and enter it. Every server on that Plex account appears as its own
 entry in the channel list's group rail, with On Deck, search and each
 library.
 
+A server linked this way is reached at home on the local network and,
+away from it, through its own internet address, if Plex's **Remote
+Access** is on for that server (Plex's relay isn't used). Links made
+by 0.8.7 or earlier only know the home address: link Plex again to add the
+internet one.
+
 **Plex only, without tvtimes:** radiotimes also works as just a Plex
 player. At the wizard's tvtimes step choose **Skip: Plex only**, then
 link Plex. The channel list is then just your Plex servers and

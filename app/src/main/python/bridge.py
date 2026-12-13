@@ -442,13 +442,20 @@ def report_watch(history_path: str, device: str) -> str:
 # Plex
 #
 # Any number of servers, each a `plex://host:port?X-Plex-Token=...` link
-# (tvdinner's own format). Kotlin refers to a server by its index in the
+# (tvdinner's own format). A link made by plex.tv/link may also carry
+# `remote=host:port` parameters (tvdinner ignores them): the server's
+# direct https addresses from outside the home, tried in order when the
+# link's own address doesn't answer, so a TV linked at home still reaches
+# the server away from it, and the reverse. Kotlin refers to a server by its index in the
 # list given to plex_configure, and to a node by the JSON this module gave
 # it. Stream and artwork URLs carry the token -- they have to, for
 # ExoPlayer and the image loader to fetch them -- so Kotlin must never log
 # them; everything this module logs or returns as an error is redacted.
 
 _plex: list[tv_plex.PlexCreds] = []
+# Per server: every address to try, the link's own first. _plex[i] is the
+# one that last answered (or the link's own, if none has).
+_plex_candidates: list[list[tv_plex.PlexCreds]] = []
 _plex_client_id: str | None = None
 _plex_names_path: Path | None = None
 _plex_hidden_path: Path | None = None
@@ -511,23 +518,43 @@ def plex_configure(links_json: str, files_dir: str) -> str:
     one (which keeps its slot so indexes stay aligned). `files_dir` holds
     the persistent Plex client id, so this device stays one device in
     Plex's dashboard across launches."""
-    global _plex, _plex_client_id, _plex_names_path, _plex_hidden_path
+    global _plex, _plex_candidates, _plex_client_id, _plex_names_path, _plex_hidden_path
     links = json.loads(links_json)
     _plex_client_id = tv_plex.load_plex_client_id(Path(files_dir) / "plex_client_id.json")
     _plex_names_path = Path(files_dir) / "plex_names.json"
     _plex_hidden_path = Path(files_dir) / "plex_hidden.json"
-    servers: list[tv_plex.PlexCreds] = []
-    out: list[dict[str, Any]] = []
+    candidates: list[list[tv_plex.PlexCreds]] = []
     for link in links:
-        creds = tv_plex.parse_plex_url(str(link).strip())
-        if creds is None:
-            servers.append(tv_plex.PlexCreds(base_url="", token=""))
-            out.append({"error": "Not a Plex link. Expected plex://host:port?X-Plex-Token=..."})
-            continue
-        servers.append(creds)
-        out.append(_plex_status(creds))
-    _plex = servers
-    return _ok(out)
+        link = str(link).strip()
+        creds = tv_plex.parse_plex_url(link)
+        candidates.append([creds, *_plex_remotes(link, creds.token)] if creds else [])
+    _plex_candidates = [c or [tv_plex.PlexCreds(base_url="", token="")] for c in candidates]
+    _plex = [c[0] for c in _plex_candidates]
+    return _ok([
+        _plex_connect(i) if c else {"error": "Not a Plex link. Expected plex://host:port?X-Plex-Token=..."}
+        for i, c in enumerate(candidates)
+    ])
+
+
+def _plex_remotes(link: str, token: str) -> list[tv_plex.PlexCreds]:
+    """The link's `remote=host:port` fallbacks, as https credentials."""
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)
+    hosts = [h.strip() for h in query.get("remote", []) if h.strip() and "/" not in h and "@" not in h]
+    return [tv_plex.PlexCreds(base_url=f"https://{h}", token=token) for h in hosts]
+
+
+def _plex_connect(index: int) -> dict[str, Any]:
+    """Try the server's addresses in order and keep the first that
+    answers. The status names the server by the link's own address, so
+    Kotlin's id for it (WatchNext.serverId) doesn't change with where
+    the TV is."""
+    candidates = _plex_candidates[index]
+    for creds in candidates:
+        name = _plex_ping(creds)
+        if name is not None:
+            _plex[index] = creds
+            return _plex_status(candidates[0], name or None, True)
+    return _plex_status(candidates[0], None, False)
 
 
 @_guarded
@@ -535,25 +562,31 @@ def plex_probe(server: int) -> str:
     """Ask one server again whether it's there: `{"base_url", "name",
     "reachable"}`, as in plex_configure. For a server that was down when
     the app started."""
-    return _ok(_plex_status(_plex_server(server)))
+    _plex_server(server)
+    return _ok(_plex_connect(server))
 
 
-def _plex_status(creds: tv_plex.PlexCreds) -> dict[str, Any]:
-    """The server's own friendly name and whether it answered. When it
-    doesn't, the name is the one it last gave, or its host if it never has
-    (tvdinner has no call for this; it's one GET of `/`)."""
-    names = _plex_load_names()
-    name = None
-    reachable = False
+def _plex_ping(creds: tv_plex.PlexCreds) -> str | None:
+    """The server's friendly name ("" if it gives none) when it answers
+    at this address, else None (tvdinner has no call for this; it's one
+    GET of `/`). A short connect timeout: away from home the home address
+    usually just doesn't answer, and the remote one is tried next."""
     try:
         r = requests.get(
-            f"{creds.base_url}/", headers={"Accept": "application/json", "X-Plex-Token": creds.token}, timeout=5
+            f"{creds.base_url}/",
+            headers={"Accept": "application/json", "X-Plex-Token": creds.token},
+            timeout=(3, 5),
         )
         r.raise_for_status()
-        name = (r.json().get("MediaContainer") or {}).get("friendlyName")
-        reachable = True
+        return str((r.json().get("MediaContainer") or {}).get("friendlyName") or "")
     except Exception:  # noqa: BLE001 -- down is an answer too
-        pass
+        return None
+
+
+def _plex_status(creds: tv_plex.PlexCreds, name: str | None, reachable: bool) -> dict[str, Any]:
+    """The server's own friendly name and whether it answered. When it
+    doesn't, the name is the one it last gave, or its host if it never has."""
+    names = _plex_load_names()
     if name:
         name = str(name)
         if names.get(creds.base_url) != name:
@@ -1130,17 +1163,25 @@ def plex_link_poll(pin_id: int) -> str:
 
 
 def _plex_link_for(resource: dict) -> str | None:
-    """A server's best connection as a tvdinner plex:// link: a direct
+    """A server's connections as a tvdinner plex:// link: a direct
     connection on the home network (plain http to its address -- what a
     TV next to the server should use), else a direct remote one (https via
-    its plex.direct name), never a relay."""
+    its plex.direct name), never a relay. The direct remote ones also go
+    in as `remote=` fallbacks, for when the TV isn't where it was linked."""
     conns = [c for c in resource.get("connections") or [] if isinstance(c, dict) and not c.get("relay")]
     token = resource["accessToken"]
+    remotes: list[str] = []
+    for c in conns:
+        uri = str(c.get("uri") or "")
+        if not c.get("local") and uri.startswith("https://"):
+            host = uri.split("://", 1)[1].rstrip("/")
+            if host and host not in remotes:
+                remotes.append(host)
     local = next((c for c in conns if c.get("local") and c.get("address") and c.get("port")), None)
     if local:
-        return f"plex://{local['address']}:{local['port']}?X-Plex-Token={token}"
-    remote = next((c for c in conns if c.get("uri", "").startswith("https://")), None)
-    if remote:
-        host = remote["uri"].split("://", 1)[1].rstrip("/")
-        return f"plexs://{host}?X-Plex-Token={token}"
-    return None
+        link = f"plex://{local['address']}:{local['port']}?X-Plex-Token={token}"
+    elif remotes:
+        link = f"plexs://{remotes.pop(0)}?X-Plex-Token={token}"
+    else:
+        return None
+    return link + "".join(f"&remote={h}" for h in remotes)

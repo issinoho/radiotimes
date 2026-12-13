@@ -253,8 +253,16 @@ private fun PlexStep(phoneUrl: String?, servers: List<PlexServer>, onPlexLinked:
                     "kept in step with your other Plex apps.",
                 color = Palette.dim, fontSize = 17.sp, lineHeight = 26.sp,
             )
-            if (usable.isNotEmpty()) {
-                Text("Found ✓  ${usable.joinToString(", ") { it.label }}", color = Palette.accent, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            val (up, down) = usable.partition { it.reachable }
+            if (up.isNotEmpty()) {
+                Text("Found ✓  ${up.joinToString(", ") { it.name }}", color = Palette.accent, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (down.isNotEmpty()) {
+                Text(
+                    "Not answering from here: ${down.joinToString(", ") { it.name }}. Away from home, a server needs " +
+                        "Remote Access turned on in Plex; radiotimes keeps trying.",
+                    color = Palette.dim, fontSize = 16.sp, lineHeight = 24.sp,
+                )
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlexLink(focusFirst = usable.isEmpty() && !fallback, showTitle = false, onLinked = onPlexLinked)
@@ -312,7 +320,11 @@ private fun Ready(lineup: Tv.Lineup, servers: List<PlexServer>, onDone: () -> Un
             color = Palette.text, fontSize = 18.sp,
         )
         Text(
-            if (usable.isEmpty()) "–  Plex: not added (you can link it later in Settings)" else "✓  Plex: ${usable.joinToString(", ") { it.label }}",
+            when {
+                usable.isEmpty() -> "–  Plex: not added (you can link it later in Settings)"
+                usable.none { it.reachable } -> "–  Plex: linked, but not answering from here: ${usable.joinToString(", ") { it.name }}"
+                else -> "✓  Plex: ${usable.joinToString(", ") { it.label }}"
+            },
             color = Palette.text, fontSize = 18.sp,
         )
         Spacer(Modifier.height(6.dp))

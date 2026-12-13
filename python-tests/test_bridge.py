@@ -546,12 +546,78 @@ def test_plex_link_flow(monkeypatch, tmp_path) -> None:
     assert json.loads(bridge.plex_link_poll(42)) == {"done": False}
     fake.linked = True
     result = json.loads(bridge.plex_link_poll(42))
+    # The home address first, the direct remote ones as fallbacks; never the relay.
     assert result == {"done": True, "servers": [
-        {"name": "SmithPlex", "link": "plex://192.168.0.192:32400?X-Plex-Token=srv1"},
+        {"name": "SmithPlex", "link": "plex://192.168.0.192:32400?X-Plex-Token=srv1&remote=203-0-113-5.abc.plex.direct:32400"},
         {"name": "Away", "link": "plexs://198-51-100-7.def.plex.direct:443?X-Plex-Token=srv2"},
     ]}
-    # The links are what plex_configure takes.
+    # The links are what plex_configure takes, and tvdinner still reads them.
+    assert bridge.tv_plex.parse_plex_url(result["servers"][0]["link"]).base_url == "http://192.168.0.192:32400"
+    assert bridge.tv_plex.parse_plex_url(result["servers"][0]["link"]).token == "srv1"
     assert bridge.tv_plex.parse_plex_url(result["servers"][1]["link"]).base_url == "https://198-51-100-7.def.plex.direct:443"
+
+
+REMOTE = "https://203-0-113-5.abc.plex.direct:32400"
+
+
+def test_plex_falls_back_to_the_remote_address(plex, monkeypatch, tmp_path) -> None:
+    """Away from home the link's own address doesn't answer: the server is
+    used through its remote one, still named by the link's own address."""
+    at_home = requests.get
+    tried: list[str] = []
+
+    def away(url: str, *args: object, **kwargs: object) -> object:
+        tried.append(url)
+        if url.startswith(PLEX):
+            raise requests.ConnectionError("no route")
+        return at_home(PLEX + url[len(REMOTE):], *args, **kwargs)
+
+    monkeypatch.setattr(requests, "get", away)
+    link = PLEX_LINK + "&remote=203-0-113-5.abc.plex.direct:32400"
+    servers = json.loads(bridge.plex_configure(json.dumps([link]), str(tmp_path)))
+    assert servers == [{"base_url": PLEX, "name": "TestPlex", "reachable": True}]
+    assert tried[:2] == [PLEX + "/", REMOTE + "/"]
+    # Browsing and playback go to the address that answered.
+    assert bridge._plex_server(0).base_url == REMOTE
+    tried.clear()
+    assert "error" not in json.loads(bridge.plex_children(0))
+    assert tried and all(u.startswith(REMOTE) for u in tried)
+
+
+def test_plex_prefers_the_home_address(plex, monkeypatch, tmp_path) -> None:
+    link = PLEX_LINK + "&remote=203-0-113-5.abc.plex.direct:32400"
+    servers = json.loads(bridge.plex_configure(json.dumps([link]), str(tmp_path)))
+    assert servers[0]["reachable"] is True
+    assert bridge._plex_server(0).base_url == PLEX
+
+
+def test_plex_probe_tries_the_remote_address_too(plex, monkeypatch, tmp_path) -> None:
+    at_home = requests.get
+
+    def down(*args: object, **kwargs: object) -> None:
+        raise requests.ConnectionError("refused")
+
+    def away(url: str, *args: object, **kwargs: object) -> object:
+        if url.startswith(PLEX):
+            raise requests.ConnectionError("no route")
+        return at_home(PLEX + url[len(REMOTE):], *args, **kwargs)
+
+    link = PLEX_LINK + "&remote=203-0-113-5.abc.plex.direct:32400"
+    monkeypatch.setattr(requests, "get", down)
+    assert json.loads(bridge.plex_configure(json.dumps([link]), str(tmp_path)))[0]["reachable"] is False
+    monkeypatch.setattr(requests, "get", away)
+    assert json.loads(bridge.plex_probe(0)) == {"base_url": PLEX, "name": "TestPlex", "reachable": True}
+    assert bridge._plex_server(0).base_url == REMOTE
+
+
+def test_plex_remote_must_be_a_bare_host(monkeypatch, tmp_path) -> None:
+    def down(*args: object, **kwargs: object) -> None:
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "get", down)
+    link = PLEX_LINK + "&remote=evil.test/x&remote=user@evil.test&remote=ok.plex.direct:32400"
+    bridge.plex_configure(json.dumps([link]), str(tmp_path))
+    assert [c.base_url for c in bridge._plex_candidates[0]] == [PLEX, "https://ok.plex.direct:32400"]
 
 
 def test_plex_link_expired(monkeypatch) -> None:
