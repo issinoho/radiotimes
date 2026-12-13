@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.9
+
+- **A new TV gets its first guide sooner**: if the first guide download
+  after linking fails, the app tries again after a minute, then after
+  2, 4 and 8 minutes, and every 15 minutes after that. It used to
+  show "No guide" for a quarter of an hour after one dropped download.
+  Once a guide is showing, it still waits 15 minutes between tries.
+
 ## 0.8.8
 
 - **Plex works away from home**: a Plex server linked through
