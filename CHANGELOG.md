@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.10
+
+- **No more endless "Connecting…" on devices that can't show a
+  channel's picture**: if a channel's video is in a format the device
+  has no decoder for, the player now says so ("This device can't play
+  this channel's picture (MPEG-2 video)") and stops, instead of playing
+  the sound under "Connecting…" for good. Stopping also frees the
+  HDHomeRun tuner. Seen with UK SD aerial channels, which are MPEG-2,
+  on an Android tablet: Android only enables its MPEG-2 decoder on TV
+  devices. Fire TV is unaffected and plays these channels as before.
+
 ## 0.8.9
 
 - **A new TV gets its first guide sooner**: if the first guide download
