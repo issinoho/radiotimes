@@ -49,12 +49,19 @@ object Tv {
     private const val ACCOUNT_EVERY_TICKS = 15
     private const val REPORT_DELAY_MS = 60 * 1000L
     private const val RETRY_AFTER_MS = 15 * 60 * 1000L
+    /**
+     * With no guide at all (a newly linked TV whose first download failed),
+     * try again sooner: one tick, then doubling up to [RETRY_AFTER_MS], not
+     * a quarter of an hour of "No guide" after one dropped download.
+     */
+    private const val FIRST_RETRY_AFTER_MS = TICK_MS
     /** Coming back to the app looks at the line-up again, but no more often than this. */
     private const val LINEUP_ON_RESUME_MS = 5 * 60 * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
     private var retryAt = 0L
+    private var guideFailures = 0
     private var lineupCheckedAt = 0L
     private val resumed = Signal<Unit>(Signal.CONFLATED)
 
@@ -144,6 +151,7 @@ object Tv {
         _favourites.value = emptySet()
         _watchlist.value = emptyList()
         retryAt = 0L
+        guideFailures = 0
         job = scope.launch {
             val configured = Engine.call("configure", tvtimesUrl, cacheDir)
             bridgeError(configured)?.let { _lineup.value = Lineup.Failed(it); return@launch }
@@ -226,6 +234,15 @@ object Tv {
         return System.currentTimeMillis() - updated > REFRESH_AFTER_MS
     }
 
+    private fun retryLater(haveGuide: Boolean) {
+        val wait = if (haveGuide) RETRY_AFTER_MS
+        else minOf(FIRST_RETRY_AFTER_MS shl minOf(guideFailures, 4), RETRY_AFTER_MS)
+        guideFailures++
+        // A little short of the wait, so the tick that ends it isn't missed by milliseconds.
+        retryAt = System.currentTimeMillis() + wait - 5_000
+        Log.i(TAG, "guide | trying again in ${wait / 60_000} min")
+    }
+
     private suspend fun loadGuide(mode: String) {
         _guide.value = _guide.value.copy(busy = true)
         val json = Engine.call("load_guide", mode)
@@ -234,7 +251,7 @@ object Tv {
             Log.w(TAG, "guide | $mode failed: ${redactTokens(error)}")
             // Keep whatever guide is already showing and try again later,
             // not on every tick.
-            retryAt = System.currentTimeMillis() + RETRY_AFTER_MS
+            retryLater(haveGuide = _guide.value.loaded)
             _guide.value = _guide.value.copy(busy = false, problem = error)
             return
         }
@@ -245,7 +262,8 @@ object Tv {
         }
         logGuide(mode, r)
         val failed = r.optBoolean("network_failed")
-        if (failed) retryAt = System.currentTimeMillis() + RETRY_AFTER_MS
+        // A stale copy is still a guide on screen: no need to hurry.
+        if (failed) retryLater(haveGuide = true) else guideFailures = 0
         _guide.value = Guide(
             loaded = true,
             updated = if (r.isNull("updated")) null else r.optLong("updated"),
